@@ -1,0 +1,669 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <title>для тебя — Букет из 21 розы</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0a0609;
+      touch-action: manipulation;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <script>
+    const tg = window.Telegram && window.Telegram.WebApp;
+    if (tg) {
+      tg.ready();
+      tg.expand();
+      try {
+        tg.setBackgroundColor("#0a0609");
+        tg.setHeaderColor("#0a0609");
+      } catch (_) {}
+    }
+
+    const canvas = document.getElementById("c");
+    const ctx = canvas.getContext("2d");
+
+    const BASE_W = 1080;
+    const BASE_H = 1440;
+    const BG_COLOR = "#0a0609";
+
+    const STEM_SHADOW = [16, 48, 28];
+    const STEM_DARK = [28, 82, 46];
+    const STEM_MID = [56, 136, 78];
+    const STEM_LIGHT = [116, 204, 130];
+    const THORN_COLOR = [84, 152, 92];
+
+    const LEAF_DARK = [18, 58, 34];
+    const LEAF_MID = [44, 118, 66];
+    const LEAF_LIGHT = [124, 212, 138];
+
+    const ROSE_PALETTES = [
+      [[96, 10, 38], [192, 32, 74], [246, 104, 138], [255, 204, 218]],
+      [[112, 14, 48], [210, 40, 88], [252, 126, 158], [255, 216, 226]],
+      [[86, 12, 42], [176, 26, 68], [236, 92, 128], [255, 194, 210]],
+    ];
+    const VEIN_COLOR = [255, 184, 204];
+
+    const CENTER_BASE = [66, 24, 14];
+    const CENTER_RING = [168, 90, 28];
+    const CENTER_GOLD = [252, 208, 82];
+    const ANTHER_COLOR = [255, 244, 186];
+    const SNOW_COLOR = [238, 244, 255];
+
+    let viewW = window.innerWidth;
+    let viewH = window.innerHeight;
+    let scaleToBase = 1;
+    let offsetX = 0;
+    let offsetY = 0;
+
+    function resize() {
+      viewW = window.innerWidth;
+      viewH = window.innerHeight;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.max(1, Math.floor(viewW * dpr));
+      canvas.height = Math.max(1, Math.floor(viewH * dpr));
+
+      const fitScale = Math.min(viewW / BASE_W, viewH / BASE_H);
+      scaleToBase = fitScale;
+      offsetX = (viewW - BASE_W * scaleToBase) * 0.5;
+      offsetY = (viewH - BASE_H * scaleToBase) * 0.5;
+
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    window.addEventListener("resize", resize);
+    resize();
+
+    const clamp01 = (x) => Math.max(0, Math.min(1, x));
+    const smoothstep = (e0, e1, x) => {
+      if (e1 <= e0) return x >= e1 ? 1 : 0;
+      const t = clamp01((x - e0) / (e1 - e0));
+      return t * t * (3 - 2 * t);
+    };
+    const smootherstep = (e0, e1, x) => {
+      if (e1 <= e0) return x >= e1 ? 1 : 0;
+      const t = clamp01((x - e0) / (e1 - e0));
+      return t * t * t * (t * (t * 6 - 15) + 10);
+    };
+    const rgba = (rgb, a) => `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${clamp01(a).toFixed(3)})`;
+    const lerpRgb = (c1, c2, t) => {
+      const k = clamp01(t);
+      return [
+        Math.round(c1[0] + (c2[0] - c1[0]) * k),
+        Math.round(c1[1] + (c2[1] - c1[1]) * k),
+        Math.round(c1[2] + (c2[2] - c1[2]) * k),
+      ];
+    };
+
+    function petalPolygon(cx, cy, angle, length, width, openness, notch = 0.28, cupShift = 0.14, segments = 22) {
+      const leftPts = [];
+      const rightPts = [];
+      const ca = Math.cos(angle);
+      const sa = Math.sin(angle);
+
+      for (let i = 0; i <= segments; i++) {
+        const t = i / segments;
+        const w = width * Math.pow(Math.sin(Math.PI * Math.pow(t, 0.66)), 0.90) * (0.30 + 0.70 * openness);
+        const r = length * t * (0.30 + 0.70 * openness);
+        const tipNotch = notch * Math.pow(t, 5.5) * width * 0.24;
+        const bow = Math.sin(t * Math.PI) * width * cupShift;
+
+        const lx = r - tipNotch;
+        const ly = -w - bow * 0.22;
+        const rx = r - tipNotch;
+        const ry = w - bow * 0.22;
+
+        leftPts.push([cx + lx * ca - ly * sa, cy + lx * sa + ly * ca]);
+        rightPts.push([cx + rx * ca - ry * sa, cy + rx * sa + ry * ca]);
+      }
+      rightPts.reverse();
+      return leftPts.concat(rightPts);
+    }
+
+    function structuredLeafPolygon(cx, cy, angle, length, width, segments = 14) {
+      const leftPts = [];
+      const rightPts = [];
+      const ca = Math.cos(angle);
+      const sa = Math.sin(angle);
+
+      for (let i = 0; i <= segments; i++) {
+        const t = i / segments;
+        const taper = Math.pow(Math.sin(Math.PI * Math.pow(t, 0.74)), 0.85);
+        const serration = 1 + 0.11 * Math.sin(t * Math.PI * 10) * Math.sin(t * Math.PI);
+        const w = width * taper * serration;
+        const r = length * t;
+
+        leftPts.push([cx + r * ca + w * sa, cy + r * sa - w * ca]);
+        rightPts.push([cx + r * ca - w * sa, cy + r * sa + w * ca]);
+      }
+      rightPts.reverse();
+      return leftPts.concat(rightPts);
+    }
+
+    function tracePolygon(pts) {
+      ctx.beginPath();
+      for (let i = 0; i < pts.length; i++) {
+        const [x, y] = pts[i];
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.closePath();
+    }
+
+    function sampleStemPoint(startX, startY, tieX, tieY, endX, endY, rx, bundleX, t) {
+      t = clamp01(t);
+      let x, y;
+      if (t <= 0.65) {
+        const u = t / 0.65;
+        x = (1 - u) * startX + u * tieX + Math.sin(u * Math.PI) * (rx - bundleX) * 0.12;
+        y = (1 - u) * startY + u * tieY;
+      } else {
+        const u = (t - 0.65) / 0.35;
+        x = (1 - u) * tieX + u * endX;
+        y = (1 - u) * tieY + u * endY;
+      }
+
+      const eps = 0.02;
+      const t2 = Math.min(1, t + eps);
+      let x2, y2;
+      if (t2 <= 0.65) {
+        const u2 = t2 / 0.65;
+        x2 = (1 - u2) * startX + u2 * tieX + Math.sin(u2 * Math.PI) * (rx - bundleX) * 0.12;
+        y2 = (1 - u2) * startY + u2 * tieY;
+      } else {
+        const u2 = (t2 - 0.65) / 0.35;
+        x2 = (1 - u2) * tieX + u2 * endX;
+        y2 = (1 - u2) * tieY + u2 * endY;
+      }
+      return [x, y, Math.atan2(y2 - y, x2 - x)];
+    }
+
+    function buildBouquetRoses(centerX, centerY) {
+      const specs = [];
+      specs.push({ rx: centerX, ry: centerY - 10, scale: 0.98, phaseOff: 0.0, spinDir: 0.0, seedOff: 1, palIdx: 1 });
+
+      const rInner = 138;
+      for (let i = 0; i < 6; i++) {
+        const ang = (2 * Math.PI * i) / 6 - Math.PI / 2;
+        specs.push({
+          rx: centerX + Math.cos(ang) * rInner,
+          ry: centerY + Math.sin(ang) * rInner * 0.86 + 6,
+          scale: 0.88,
+          phaseOff: 0.16 + i * 0.045,
+          spinDir: i % 2 === 0 ? 0.65 : -0.65,
+          seedOff: 2 + i,
+          palIdx: i % 3,
+        });
+      }
+
+      const rOuter = 278;
+      for (let i = 0; i < 14; i++) {
+        const ang = (2 * Math.PI * i) / 14 - Math.PI / 2 + 0.12;
+        const depthBias = Math.sin(ang) < 0 ? 0.74 : 1.03;
+        specs.push({
+          rx: centerX + Math.cos(ang) * rOuter,
+          ry: centerY + Math.sin(ang) * rOuter * 0.82 + 24,
+          scale: 0.79 * depthBias,
+          phaseOff: 0.36 + (i % 5) * 0.045,
+          spinDir: i % 2 === 0 ? 0.55 : -0.55,
+          seedOff: 10 + i,
+          palIdx: (i + 1) % 3,
+        });
+      }
+
+      specs.sort((a, b) => a.ry - b.ry);
+      return specs;
+    }
+
+    function drawStructuredLeaflet(px, py, ang, len, wid, scale, alpha, sway) {
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const blade = structuredLeafPolygon(px, py, ang, len, wid, 14);
+
+      tracePolygon(blade);
+      ctx.fillStyle = rgba(LEAF_DARK, alpha);
+      ctx.fill();
+
+      const inner = structuredLeafPolygon(
+        px + ca * len * 0.06,
+        py + sa * len * 0.06,
+        ang,
+        len * 0.82,
+        wid * 0.56,
+        10
+      );
+      tracePolygon(inner);
+      ctx.fillStyle = rgba(LEAF_MID, alpha * 0.94);
+      ctx.fill();
+
+      // Контур и светлая кромка
+      tracePolygon(blade);
+      ctx.strokeStyle = rgba(LEAF_LIGHT, alpha * 0.92);
+      ctx.lineWidth = Math.max(1, 1.3 * scale);
+      ctx.stroke();
+
+      // Центральная жилка
+      const tipX = px + ca * len * 0.94;
+      const tipY = py + sa * len * 0.94;
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(tipX, tipY);
+      ctx.strokeStyle = rgba(LEAF_LIGHT, alpha * 0.95);
+      ctx.lineWidth = Math.max(1.2, 2.0 * scale);
+      ctx.stroke();
+
+      // Боковые прожилки
+      for (const frac of [0.24, 0.44, 0.64, 0.80]) {
+        const bx = px + ca * len * frac;
+        const by = py + sa * len * frac;
+        const localW = wid * Math.sin(Math.PI * frac) * 0.72;
+        for (const side of [-1, 1]) {
+          const vAng = ang + side * 0.62 + sway * 0.2;
+          ctx.beginPath();
+          ctx.moveTo(bx, by);
+          ctx.lineTo(bx + Math.cos(vAng) * localW, by + Math.sin(vAng) * localW);
+          ctx.strokeStyle = rgba(LEAF_LIGHT, alpha * 0.68);
+          ctx.lineWidth = Math.max(0.8, 1.0 * scale);
+          ctx.stroke();
+        }
+      }
+    }
+
+    function drawBouquetStemsAndLeaves(roseSpecs, bundleX, bundleY, bottomY, stemP, sway) {
+      if (stemP <= 0.005) return;
+      const p = smootherstep(0, 1, stemP);
+      const alpha = smoothstep(0, 0.45, stemP);
+      const stemGeometries = [];
+
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+
+      for (let idx = 0; idx < roseSpecs.length; idx++) {
+        const { rx, ry, scale } = roseSpecs[idx];
+        const startX = rx + sway * 35;
+        const startY = ry + 26 * scale;
+        const tieX = bundleX + (idx - 10) * 2.2 + sway * 55;
+        const tieY = bundleY;
+        const endX = bundleX + (idx - 10) * 5.2 + sway * 95;
+        const endY = bottomY;
+
+        stemGeometries.push([startX, startY, tieX, tieY, endX, endY, rx, scale]);
+
+        const steps = 30;
+        const maxS = Math.max(1, Math.floor(steps * p));
+        const pts = [];
+        for (let s = 0; s <= maxS; s++) {
+          const [x, y] = sampleStemPoint(startX, startY, tieX, tieY, endX, endY, rx, bundleX, s / steps);
+          pts.push([x, y]);
+        }
+
+        if (pts.length >= 2) {
+          const thick = Math.max(4, Math.round(7 * scale));
+          const strokePts = (shiftX, shiftY, col, width, a) => {
+            ctx.beginPath();
+            for (let i = 0; i < pts.length; i++) {
+              const x = pts[i][0] + shiftX;
+              const y = pts[i][1] + shiftY;
+              if (i === 0) ctx.moveTo(x, y);
+              else ctx.lineTo(x, y);
+            }
+            ctx.strokeStyle = rgba(col, a);
+            ctx.lineWidth = width;
+            ctx.stroke();
+          };
+
+          strokePts(2.2, 1.0, STEM_SHADOW, thick + 2, alpha * 0.85);
+          strokePts(0, 0, STEM_DARK, thick, alpha);
+          strokePts(-2.0, 0, STEM_MID, Math.max(2, thick * 0.5), alpha * 0.9);
+          strokePts(-2.0, 0, STEM_LIGHT, Math.max(1, thick * 0.25), alpha * 0.75);
+
+          for (const nodeT of [0.20, 0.36, 0.54, 0.72]) {
+            if (p >= nodeT) {
+              const [nx, ny, tang] = sampleStemPoint(startX, startY, tieX, tieY, endX, endY, rx, bundleX, nodeT);
+              const px = -Math.sin(tang) * (thick * 0.75);
+              const py = Math.cos(tang) * (thick * 0.75);
+              ctx.beginPath();
+              ctx.moveTo(nx - px, ny - py);
+              ctx.lineTo(nx + px, ny + py);
+              ctx.strokeStyle = rgba(STEM_LIGHT, alpha * 0.85);
+              ctx.lineWidth = 2;
+              ctx.stroke();
+
+              if ((idx + Math.round(nodeT * 100)) % 2 === 0) {
+                const side = idx % 2 === 0 ? 1 : -1;
+                const thornAng = tang + side * 0.85;
+                ctx.beginPath();
+                ctx.moveTo(nx, ny);
+                ctx.lineTo(nx + Math.cos(thornAng) * 11 * scale, ny + Math.sin(thornAng) * 11 * scale);
+                ctx.lineTo(nx + Math.cos(tang) * 7 * scale, ny + Math.sin(tang) * 7 * scale);
+                ctx.closePath();
+                ctx.fillStyle = rgba(THORN_COLOR, alpha * 0.9);
+                ctx.fill();
+              }
+            }
+          }
+        }
+      }
+
+      // Сложные розетки листьев (3–5 листочков на черешке, разнесённые по букету)
+      const leafAttachments = [
+        [0, 0.18, -1, 96, 26, -0.28, 3],
+        [1, 0.34, 1, 92, 25, 0.24, 3],
+        [2, 0.30, 1, 106, 28, 0.22, 5],
+        [4, 0.44, -1, 98, 26, -0.26, 3],
+        [5, 0.48, -1, 104, 28, -0.34, 5],
+        [7, 0.26, 1, 94, 25, 0.30, 3],
+        [9, 0.40, -1, 100, 27, -0.18, 3],
+        [10, 0.22, 1, 110, 29, 0.26, 5],
+        [12, 0.52, -1, 96, 26, -0.22, 3],
+        [14, 0.32, 1, 98, 26, 0.28, 3],
+        [15, 0.42, -1, 108, 29, -0.16, 5],
+        [17, 0.28, 1, 94, 25, 0.20, 3],
+        [18, 0.54, 1, 104, 28, 0.32, 5],
+        [19, 0.46, -1, 92, 25, -0.30, 3],
+        [20, 0.32, -1, 104, 28, -0.22, 5],
+      ];
+
+      for (const [stemIdx, tPos, side, llen, lwid, angleBias, leafletCount] of leafAttachments) {
+        if (stemIdx >= stemGeometries.length || p < tPos) continue;
+        const [startX, startY, tieX, tieY, endX, endY, rx, scale] = stemGeometries[stemIdx];
+        const [lx, ly, tang] = sampleStemPoint(startX, startY, tieX, tieY, endX, endY, rx, bundleX, tPos);
+        const leafP = smootherstep(tPos, Math.min(1, tPos + 0.38), p);
+        const leafAlpha = alpha * smoothstep(0, 0.65, leafP);
+        const baseAng = tang + side * (Math.PI * 0.52) + angleBias + sway * 0.35;
+
+        const rachisLen = 28 * scale * leafP;
+        const rxEnd = lx + Math.cos(baseAng) * rachisLen;
+        const ryEnd = ly + Math.sin(baseAng) * rachisLen;
+
+        ctx.beginPath();
+        ctx.moveTo(lx, ly);
+        ctx.lineTo(rxEnd, ryEnd);
+        ctx.strokeStyle = rgba(STEM_LIGHT, leafAlpha);
+        ctx.lineWidth = Math.max(2, 4.2 * scale);
+        ctx.stroke();
+
+        // Верхушечный лист
+        drawStructuredLeaflet(
+          rxEnd,
+          ryEnd,
+          baseAng + sway * 0.2,
+          llen * scale * leafP,
+          lwid * scale * leafP,
+          scale,
+          leafAlpha,
+          sway
+        );
+
+        // Боковые парные листочки вдоль черешка
+        const pairs = Math.floor((leafletCount - 1) / 2);
+        for (let k = 1; k <= pairs; k++) {
+          const frac = k / (pairs + 0.45);
+          const bx = lx + Math.cos(baseAng) * rachisLen * frac;
+          const by = ly + Math.sin(baseAng) * rachisLen * frac;
+          const pairScale = 0.72 + 0.14 * k;
+
+          for (const s of [-1, 1]) {
+            const subAng = baseAng + s * (0.72 + 0.08 * k) + sway * 0.25;
+            const pLen = 14 * scale * leafP;
+            const px = bx + Math.cos(subAng) * pLen;
+            const py = by + Math.sin(subAng) * pLen;
+
+            ctx.beginPath();
+            ctx.moveTo(bx, by);
+            ctx.lineTo(px, py);
+            ctx.strokeStyle = rgba(STEM_MID, leafAlpha * 0.9);
+            ctx.lineWidth = Math.max(1.4, 2.5 * scale);
+            ctx.stroke();
+
+            drawStructuredLeaflet(
+              px,
+              py,
+              subAng,
+              llen * 0.76 * pairScale * scale * leafP,
+              lwid * 0.74 * pairScale * scale * leafP,
+              scale * 0.9,
+              leafAlpha * 0.96,
+              sway
+            );
+          }
+        }
+      }
+
+      ctx.restore();
+    }
+
+    function drawSingleRose(cx, cy, scale, progress, spin, sway, t, seedOffset, paletteIdx) {
+      if (progress <= 0.004) return;
+      const [pBase, pMid, pBright, pTip] = ROSE_PALETTES[paletteIdx % ROSE_PALETTES.length];
+
+      const layers = [
+        [10, 114 * scale, 45 * scale, 0.00, 0.58, 0.20, spin],
+        [9, 95 * scale, 40 * scale, 0.14, 0.68, 0.46, -spin * 0.72],
+        [8, 76 * scale, 35 * scale, 0.28, 0.78, 0.72, spin * 0.86],
+        [6, 56 * scale, 28 * scale, 0.42, 0.90, 1.00, -spin * 0.58],
+      ];
+
+      ctx.save();
+      for (const [count, length, width, delay, dur, depthT, layerSpin] of layers) {
+        const lp = smoothstep(delay, delay + dur, progress);
+        if (lp <= 0.004) continue;
+
+        const e = smootherstep(0, 1, lp);
+        const openness = 0.22 + 0.78 * e;
+        const rScale = 0.35 + 0.65 * e;
+        const alpha = smoothstep(0, 0.72, lp);
+
+        const baseCol = lerpRgb(pBase, pMid, depthT * 0.7);
+        const midCol = lerpRgb(pMid, pBright, 0.45 + 0.40 * depthT);
+        const tipCol = lerpRgb(pBright, pTip, 0.35 + 0.50 * depthT);
+        const edgeCol = lerpRgb(pBright, pTip, 0.75);
+
+        for (let i = 0; i < count; i++) {
+          const jitterAng = Math.sin((i + seedOffset) * 2.7) * 0.055;
+          const jitterLen = 1 + Math.cos((i + seedOffset) * 1.9) * 0.07;
+          const ang = layerSpin + (2 * Math.PI * i) / count + sway * 0.5 + jitterAng;
+          const L = length * jitterLen * rScale;
+          const W = width * rScale;
+
+          const outer = petalPolygon(cx, cy, ang, L, W, openness, 0.35, 0.16, 18);
+          tracePolygon(outer);
+          ctx.fillStyle = rgba(baseCol, alpha);
+          ctx.fill();
+
+          const s1 = petalPolygon(cx, cy, ang, L * 0.84, W * 0.72, openness, 0.20, 0.12, 14);
+          tracePolygon(s1);
+          ctx.fillStyle = rgba(midCol, alpha * 0.94);
+          ctx.fill();
+
+          const s2 = petalPolygon(cx, cy, ang, L * 0.58, W * 0.42, openness, 0.05, 0.08, 10);
+          tracePolygon(s2);
+          ctx.fillStyle = rgba(tipCol, alpha * 0.82);
+          ctx.fill();
+
+          tracePolygon(outer);
+          ctx.strokeStyle = rgba(edgeCol, alpha * 0.85);
+          ctx.lineWidth = 1.1;
+          ctx.stroke();
+
+          if (lp > 0.35) {
+            const ca = Math.cos(ang), sa = Math.sin(ang);
+            const va = 0.27 * smoothstep(0.35, 0.95, lp);
+            ctx.beginPath();
+            ctx.moveTo(cx, cy);
+            ctx.lineTo(cx + ca * L * 0.84, cy + sa * L * 0.84);
+            ctx.strokeStyle = rgba(VEIN_COLOR, va);
+            ctx.lineWidth = 1;
+            ctx.stroke();
+
+            for (const side of [-1, 1]) {
+              ctx.beginPath();
+              for (let s = 1; s <= 5; s++) {
+                const u = s / 5;
+                const dist = L * (0.20 + 0.62 * u);
+                const spread = side * W * 0.34 * Math.pow(u, 1.3);
+                const px = cx + dist * ca - spread * sa;
+                const py = cy + dist * sa + spread * ca;
+                if (s === 1) ctx.moveTo(px, py);
+                else ctx.lineTo(px, py);
+              }
+              ctx.strokeStyle = rgba(VEIN_COLOR, va * 0.65);
+              ctx.lineWidth = 0.9;
+              ctx.stroke();
+            }
+          }
+        }
+      }
+
+      const cp = smoothstep(0.48, 0.96, progress);
+      if (cp > 0.004) {
+        const cAlpha = smoothstep(0, 0.65, cp);
+        const rDisk = 22 * scale * smootherstep(0, 1, cp);
+
+        ctx.beginPath();
+        ctx.arc(cx, cy, rDisk, 0, Math.PI * 2);
+        ctx.fillStyle = rgba(CENTER_BASE, cAlpha);
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.arc(cx, cy, rDisk * 0.72, 0, Math.PI * 2);
+        ctx.fillStyle = rgba(CENTER_RING, cAlpha);
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.arc(cx, cy, rDisk * 0.40, 0, Math.PI * 2);
+        ctx.fillStyle = rgba(CENTER_GOLD, cAlpha);
+        ctx.fill();
+
+        const golden = 2.39996323;
+        for (let n = 1; n < 19; n++) {
+          const frac = n / 19;
+          const r = Math.sqrt(frac) * rDisk * 0.82;
+          const theta = n * golden + spin * 1.3 + t * 0.1;
+          ctx.beginPath();
+          ctx.arc(cx + Math.cos(theta) * r, cy + Math.sin(theta) * r, Math.max(1, 2.0 * scale), 0, Math.PI * 2);
+          ctx.fillStyle = rgba(ANTHER_COLOR, cAlpha);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+    }
+
+    const bouquetCx = BASE_W * 0.5;
+    const bouquetCy = BASE_H * 0.44;
+    const bundleY = BASE_H * 0.79;
+    const bottomY = BASE_H * 0.97;
+    const roseSpecs = buildBouquetRoses(bouquetCx, bouquetCy);
+
+    let seed = 21;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) % 4294967296;
+      return seed / 4294967296;
+    };
+
+    const snowflakes = Array.from({ length: 95 }, () => ({
+      baseX: rand() * BASE_W,
+      startY: rand() * BASE_H,
+      radius: 1.4 + rand() * 3.8,
+      speed: 26 + rand() * 48,
+      driftAmp: 10 + rand() * 24,
+      driftFreq: 0.5 + rand() * 0.8,
+      phase: rand() * Math.PI * 2,
+      alphaBase: (75 + rand() * 130) / 255,
+    }));
+
+    function drawSnowflakes(t) {
+      ctx.save();
+      for (const s of snowflakes) {
+        const y = ((s.startY + t * s.speed) % (BASE_H + 40)) - 20;
+        const x = (((s.baseX + Math.sin(t * s.driftFreq + s.phase) * s.driftAmp) % (BASE_W + 40)) + (BASE_W + 40)) % (BASE_W + 40) - 20;
+        const twinkle = 0.75 + 0.25 * Math.sin(t * 2.4 + s.phase);
+        const a = s.alphaBase * twinkle;
+
+        if (s.radius <= 2.4) {
+          ctx.beginPath();
+          ctx.arc(x, y, Math.max(1, s.radius), 0, Math.PI * 2);
+          ctx.fillStyle = rgba(SNOW_COLOR, a);
+          ctx.fill();
+        } else {
+          const rot = t * 0.45 + s.phase;
+          ctx.strokeStyle = rgba(SNOW_COLOR, a);
+          ctx.lineWidth = 1;
+          for (let k = 0; k < 3; k++) {
+            const ang = rot + (k * Math.PI) / 3;
+            const dx = Math.cos(ang) * s.radius;
+            const dy = Math.sin(ang) * s.radius;
+            ctx.beginPath();
+            ctx.moveTo(x - dx, y - dy);
+            ctx.lineTo(x + dx, y + dy);
+            ctx.stroke();
+          }
+          ctx.beginPath();
+          ctx.arc(x, y, 1.5, 0, Math.PI * 2);
+          ctx.fillStyle = rgba(SNOW_COLOR, a * 1.15);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+    }
+
+    const startTime = performance.now();
+    function frame(now) {
+      const t = (now - startTime) / 1000;
+      const cycle = t % 26;
+      const sway = Math.sin(t * 0.80) * 0.022;
+      const spin = t * 0.18;
+
+      ctx.fillStyle = BG_COLOR;
+      ctx.fillRect(0, 0, viewW, viewH);
+
+      ctx.save();
+      ctx.translate(offsetX, offsetY);
+      ctx.scale(scaleToBase, scaleToBase);
+
+      drawSnowflakes(t);
+
+      const stemP = smoothstep(0, 3.6, cycle);
+      drawBouquetStemsAndLeaves(roseSpecs, bouquetCx, bundleY, bottomY, stemP, sway);
+
+      for (let idx = 0; idx < roseSpecs.length; idx++) {
+        const spec = roseSpecs[idx];
+        const startT = 1.6 + spec.phaseOff * 4.8 + (idx % 4) * 0.35;
+        const roseP = smoothstep(startT, startT + 6.2, cycle);
+        const cx = spec.rx + sway * (45 + (spec.ry - bouquetCy) * 0.12);
+        drawSingleRose(
+          cx,
+          spec.ry,
+          spec.scale,
+          roseP,
+          spin * spec.spinDir + spec.seedOff * 0.4,
+          sway,
+          t,
+          spec.seedOff,
+          spec.palIdx
+        );
+      }
+
+      ctx.restore();
+      requestAnimationFrame(frame);
+    }
+
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>
